@@ -578,6 +578,45 @@ export function crashDecision(
 }
 
 // ---------------------------------------------------------------------------
+// Settle decision (pure — pinned by unit test).
+//
+// Decides a group's fate per poll. The critical ordering: a SETTLED pending
+// restart must fire even while the old child is still serving — checking
+// liveness first (as the first version did) defers the restart forever and
+// freezes appliedPolicyVersion on clean flips.
+// ---------------------------------------------------------------------------
+
+export type SettleOutcome =
+  | { action: "start" } // no entry yet — create and start below
+  | { action: "bump" } // hash changed — arm pending, keep serving old child
+  | { action: "wait" } // steady serving / still churning / parked after give-up
+  | { action: "restart" } // pending + quiet — stop the live child, restart
+  | { action: "recover" }; // childless, no pending, not gave-up — start now
+
+export function settleDecision(
+  entry:
+    | {
+        policyHash: string;
+        child: unknown;
+        restartPending: boolean;
+        lastBumpAt: number;
+        gaveUp: boolean;
+      }
+    | undefined,
+  hash: string,
+  now: number,
+): SettleOutcome {
+  if (!entry) return { action: "start" };
+  if (entry.policyHash !== hash) return { action: "bump" };
+  if (entry.restartPending) {
+    return now - entry.lastBumpAt >= SETTLE_MS ? { action: "restart" } : { action: "wait" };
+  }
+  if (entry.child) return { action: "wait" };
+  if (entry.gaveUp) return { action: "wait" };
+  return { action: "recover" };
+}
+
+// ---------------------------------------------------------------------------
 // Supervision
 // ---------------------------------------------------------------------------
 
@@ -787,31 +826,30 @@ async function reconcile(): Promise<void> {
     const hash = policyHashFor(group.members);
     const now = Date.now();
     const existing = supervised.get(group.key);
-    if (existing && existing.policyHash !== hash) {
+    const decision = settleDecision(existing, hash, now);
+    if (decision.action === "bump") {
       // Policy churn: record and settle. The restart fires once quiet —
       // rapid re-saves coalesce into ONE restart instead of arming one per
       // save (and each arm used to clear gaveUp: the batch-of-5 trigger).
-      existing.policyVersions = Object.fromEntries(group.members.map((m) => [m.id, m.policyVersion]));
-      existing.policyHash = hash;
-      existing.participantIds = group.members.map((m) => m.id);
-      existing.lastBumpAt = now;
-      existing.restartPending = true;
+      // The old child keeps serving meanwhile (minimal downtime).
+      if (existing) {
+        existing.policyVersions = Object.fromEntries(group.members.map((m) => [m.id, m.policyVersion]));
+        existing.policyHash = hash;
+        existing.participantIds = group.members.map((m) => m.id);
+        existing.lastBumpAt = now;
+        existing.restartPending = true;
+      }
       console.log(`[browser-daemon] policy change on ${group.key} — settling ${SETTLE_MS / 1000}s before restart (sessions will reset; logins in dedicated profiles persist).`);
       continue;
     }
-    let policyRestart = false;
-    if (existing) {
-      if (existing.child) continue;
-      if (existing.restartPending) {
-        if (now - existing.lastBumpAt < SETTLE_MS) continue; // still churning
-        existing.restartPending = false;
-        existing.gaveUp = false; // settled operator intent = new chance
-        policyRestart = true;
-      } else if (existing.gaveUp) {
-        continue;
-      }
-      // Else: crash recovery or busy-port retry — reconcile owns the start
-      // (exit handler only records), always behind waitForPortFree below.
+    if (decision.action === "wait") continue;
+    // "restart" (settled pending — fires even with the old child serving)
+    // or "recover"/"start" (childless or brand-new group): fall through to
+    // the port-gated stop + start below.
+    const policyRestart = decision.action === "restart";
+    if (existing && policyRestart) {
+      existing.restartPending = false;
+      existing.gaveUp = false; // settled operator intent = new chance
     }
 
     if (existing && policyRestart) {

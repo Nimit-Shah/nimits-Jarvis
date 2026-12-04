@@ -1,11 +1,18 @@
 {
-  "version": 1,
   "skills": {
+    "composio": {
+      "commit": "b111f13b90c022ab696a03d1aa5898a90fda93d4",
+      "computedHash": "298e669a64bbdbc5064febeba411cc0258d2122074acbbbba324da04d12bc36e",
+      "skillPath": "skills/composio/SKILL.md",
+      "source": "ComposioHQ/composio",
+      "sourceType": "github"
+    },
     "find-skills": {
-      "source": "vercel-labs/skills",
-      "sourceType": "github",
+      "computedHash": "b146008599c31057cef1c145774cea5d5afb30e8f43fa802e47a4b461419aaaf",
       "skillPath": "skills/find-skills/SKILL.md",
-      "computedHash": "b146008599c31057cef1c145774cea5d5afb30e8f43fa802e47a4b461419aaaf"
+      "source": "vercel-labs/skills",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }
